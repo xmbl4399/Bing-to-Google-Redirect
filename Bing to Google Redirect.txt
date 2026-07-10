@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Bing to Google Redirect
 // @namespace    http://tampermonkey.net/
-// @version      4.5
+// @version      4.6
 // @description  Detects Google connectivity and redirects Bing searches to Google if available, with Google search button on Bing results
 // @description:zh-CN  检测谷歌连通性，可访问时自动将必应搜索重定向至谷歌；无法访问时在必应页添加谷歌搜索按钮
 // @author         You
@@ -46,6 +46,14 @@
 
     // 待检测的谷歌域名列表（按优先级排列）
     const googleDomains = ['www.google.com', 'www.google.com.hk'];
+
+    // 检测当前页面是否来自 Edge {bing:cvid} 动态重定向链
+    // Edge 国内版地址栏搜索时，Bing 会通过多次 302 跳转展开 {bing:cvid} 占位符
+    // 特征参数：mkt=zh-CN, PC=EDGE*, FORM=ANNTA*, ADPPC=EDGE*
+    function isEdgeCvidRedirect() {
+        const url = window.location.href;
+        return /[?&]mkt=zh-CN/.test(url) && /[?&]PC=EDGE/i.test(url);
+    }
 
     // 从当前URL中提取搜索关键词
     function getSearchQuery() {
@@ -140,10 +148,15 @@
     }
 
     // 依次尝试所有谷歌域名
-    function tryGoogleDomains(domains, index, query) {
+    // onAllFailed: 所有域名都不可达时的回调（Edge重定向链场景需要reload，普通场景加按钮）
+    function tryGoogleDomains(domains, index, query, onAllFailed) {
         if (index >= domains.length) {
-            console.log('Bing to Google Redirect: 所有谷歌域名均不可用，添加搜索按钮');
-            addGoogleSearchButton();
+            console.log('Bing to Google Redirect: 所有谷歌域名均不可用');
+            if (onAllFailed) {
+                onAllFailed();
+            } else {
+                addGoogleSearchButton();
+            }
             return;
         }
         const domain = domains[index];
@@ -154,7 +167,7 @@
                 redirectToGoogle(query, domain);
             } else {
                 console.log('Bing to Google Redirect: ' + domain + ' 不可用，尝试下一个域名');
-                tryGoogleDomains(domains, index + 1, query);
+                tryGoogleDomains(domains, index + 1, query, onAllFailed);
             }
         });
     }
@@ -163,6 +176,36 @@
     function main() {
         console.log('Bing to Google Redirect: 脚本开始执行');
         console.log('Bing to Google Redirect: 当前URL:', window.location.href);
+
+        // --- {bing:cvid} 重定向链处理 ---
+        // 检测当前页面是否来自 Edge 国内版的 {bing:cvid} 动态重定向
+        // 如果检测到，立即停止页面加载，中断 Bing 的多重302跳转链
+        // 然后直接跳转到 Google（可达时）或重新加载让 Bing 正常展示
+        if (isEdgeCvidRedirect()) {
+            console.log('Bing to Google Redirect: 检测到 Edge {bing:cvid} 重定向链，立即中断页面加载');
+            window.stop(); // 中断 Bing 的重定向链，防止多次302跳转导致代理失效
+
+            const searchQuery = getSearchQuery();
+            console.log('Bing to Google Redirect: 搜索关键词:', searchQuery);
+            if (searchQuery) {
+                console.log('Bing to Google Redirect: 检测谷歌连通性，有搜索关键词');
+                tryGoogleDomains(googleDomains, 0, searchQuery, function() {
+                    // Google 不可用，重新加载让 Bing 正常展示
+                    console.log('Bing to Google Redirect: Google不可达，重新加载Bing页面');
+                    window.location.reload();
+                });
+            } else {
+                // 无搜索词（可能是重定向链的中间页），直接尝试跳Google首页
+                console.log('Bing to Google Redirect: 无搜索词，检测谷歌连通性跳转首页');
+                tryGoogleDomains(googleDomains, 0, null, function() {
+                    console.log('Bing to Google Redirect: Google不可达，重新加载Bing页面');
+                    window.location.reload();
+                });
+            }
+            return;
+        }
+
+        // --- 常规 Bing 搜索页处理 ---
         const searchQuery = getSearchQuery();
         console.log('Bing to Google Redirect: 搜索关键词:', searchQuery);
         if (searchQuery) {
